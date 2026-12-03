@@ -3,6 +3,7 @@
 # Copyright 2026 The Meson Development Team
 
 from __future__ import annotations
+import copy
 import typing as T
 from pathlib import Path
 
@@ -171,13 +172,19 @@ class BazelBackend(ConvertBackend):
     def add_custom_target(self, state_tracker: ConvertStateTracker,
                           ct: ConvertInstanceCustomTarget) -> None:  # fmt: skip
         if ct.name not in state_tracker.targets:
-            state_tracker.targets[ct.name] = ConvertCustomTarget(ct.name, ct.subdir, ct)
+            state_tracker.targets[ct.name] = ConvertCustomTarget(
+                ct.name, ct.subdir, copy.deepcopy(ct)
+            )
 
         target = T.cast(ConvertCustomTarget, state_tracker.targets[ct.name])
         if target.instance != ct:
-            state_tracker.targets.pop(ct.name)
-            mlog.warning('Dropped custom target that differed across configs')
-            return
+            if target.instance.can_merge_inputs(ct):
+                target.instance.merge_inputs(ct)
+                ct = copy.deepcopy(target.instance)
+            else:
+                state_tracker.targets.pop(ct.name)
+                mlog.warning('Dropped custom target that differed across configs')
+                return
 
         # Bazel outputs must be relative to the package directory.
         # Mostly happens with export_include_dirs workaround

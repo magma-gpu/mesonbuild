@@ -221,6 +221,59 @@ class ConvertInstanceCustomTarget:
             and set(self.convert_instance_cmds) == set(other.convert_instance_cmds)
         )
 
+    def can_merge_inputs(self, other: ConvertInstanceCustomTarget) -> bool:
+        if (
+            self.subdir != other.subdir
+            or self.depend_srcs != other.depend_srcs
+            or self.tools != other.tools
+            or self.generated_outputs != other.generated_outputs
+            or self.arch_variant != other.arch_variant
+            or self.custom_target_type != other.custom_target_type
+            or self.export_include_dirs != other.export_include_dirs
+            or self.need_ancillary_cmds != other.need_ancillary_cmds
+            or self.skip_custom_target != other.skip_custom_target
+            or self.has_python_cmd != other.has_python_cmd
+            or self.python_tool != other.python_tool
+            or len(self.convert_instance_cmds) != len(other.convert_instance_cmds)
+        ):  # fmt: skip
+            return False
+
+        has_input_var = False
+        for a, b in zip(self.convert_instance_cmds, other.convert_instance_cmds):
+            # Positional @INPUT<n>@ references index into command_list_srcs, so
+            # merging varying source lists across configs would shift indices.
+            if (
+                a.cmd_type is ConvertCustomTargetCmdPartType.INPUT_INDEX
+                or b.cmd_type is ConvertCustomTargetCmdPartType.INPUT_INDEX
+            ):  # fmt: skip
+                return False
+            if (
+                a.cmd_type is ConvertCustomTargetCmdPartType.INPUT
+                and b.cmd_type is ConvertCustomTargetCmdPartType.INPUT
+                and a.src is None
+                and b.src is None
+            ):  # fmt: skip
+                if a.cmd != b.cmd:
+                    return False
+                has_input_var = True
+            elif a != b:
+                return False
+
+        return has_input_var
+
+    def merge_inputs(self, other: ConvertInstanceCustomTarget) -> None:
+        for src in other.command_list_srcs:
+            if src not in self.command_list_srcs:
+                self.command_list_srcs.append(src)
+
+        # Backends slice substitution_inputs[: cmd.idx + 1] for @INPUT@, so
+        # updating idx to the last element includes all merged inputs.
+        if self.command_list_srcs:
+            last_idx = len(self.command_list_srcs) - 1
+            for part in self.convert_instance_cmds:
+                if part.cmd_type is ConvertCustomTargetCmdPartType.INPUT and part.src is None:
+                    part.idx = last_idx
+
     def _parse_custom_target(self, custom_target: build.CustomTarget,
                              project_instance: ConvertProjectInstance) -> None:  # fmt: skip
         """
