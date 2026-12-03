@@ -35,7 +35,8 @@ class ConvertProjectInstance:
 
     def __init__(self, name: str, host_platform: str, build_platform: str,
                  option_instance: ProjectOptionsInstance,
-                 project_config: ConvertProjectConfig):  # fmt: skip
+                 project_config: ConvertProjectConfig,
+                 filegroup_variants: T.Optional[T.Dict[str, T.List[str]]] = None):  # fmt: skip
         self.name = name
         self.host_platform = host_platform
         self.build_platform = build_platform
@@ -47,7 +48,9 @@ class ConvertProjectInstance:
         self.build_dir: str = ''
 
         self.shared_filegroups: T.Dict[str, ConvertInstanceFileGroup] = {}
-        self.filegroup_variants: T.Dict[str, T.List[str]] = defaultdict(list)
+        self.filegroup_variants: T.Dict[str, T.List[str]] = (
+            filegroup_variants if filegroup_variants is not None else defaultdict(list)
+        )
         self.shared_include_dirs: T.Dict[str, ConvertInstanceIncludeDirectory] = {}
         self.python_binaries: T.Dict[ConvertId, ConvertInstancePythonBinary] = {}
 
@@ -58,6 +61,7 @@ class ConvertProjectInstance:
         cls, project_config: ConvertProjectConfig
     ) -> T.List[ConvertProjectInstance]:
         instances: T.List[ConvertProjectInstance] = []
+        filegroup_variants: T.Dict[str, T.List[str]] = defaultdict(list)
         for config in project_config.configs:
             config_name = config.get('config_name', '')
             platforms_data = config.get('platforms', {})
@@ -76,6 +80,7 @@ class ConvertProjectInstance:
                             build_platform=build_platform,
                             option_instance=combo,
                             project_config=project_config,
+                            filegroup_variants=filegroup_variants,
                         )
                         for combo in combinations
                     )
