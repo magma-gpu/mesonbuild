@@ -311,14 +311,18 @@ class SoongBackend(ConvertBackend):
         for ct in modified_targets:
             if ct.name not in state_tracker.targets:
                 state_tracker.targets[ct.name] = ConvertCustomTarget(
-                    ct.name, ct.subdir, instance, arch_variant=ct.arch_variant
+                    ct.name, ct.subdir, copy.deepcopy(instance), arch_variant=ct.arch_variant
                 )
 
             target = T.cast(ConvertCustomTarget, state_tracker.targets[ct.name])
             if target.instance != instance:
-                state_tracker.targets.pop(ct.name)
-                mlog.warning(f'Dropped custom target {ct.name} that differed across configs')
-                return
+                if target.instance.can_merge_inputs(instance):
+                    target.instance.merge_inputs(instance)
+                    ct = _custom_target_convert(target.instance, ct.custom_target_type)
+                else:
+                    state_tracker.targets.pop(ct.name)
+                    mlog.warning(f'Dropped custom target {ct.name} that differed across configs')
+                    return
 
             platform, _ = state_tracker.get_current_config()
             target.platforms.add(platform)
