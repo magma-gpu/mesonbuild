@@ -37,3 +37,95 @@ linker_id = "ld.lld"
 version = "21.0.0"
 toolchain = "android_ndk_toolchain_aarch64"
 sysroot = { wrap_name = "android_ndk", path = "toolchains/llvm/prebuilt/linux-x86_64/sysroot" }
+
+[[platform]]
+name = "android_x86_64"
+
+[platform.machine_info]
+cpu_family = "x86_64"
+cpu = "x86_64"
+system = "android"
+endian = "little"
+
+[platform.c]
+compiler_id = "clang"
+linker_id = "ld.lld"
+version = "21.0.0"
+toolchain = "android_ndk_toolchain_aarch64"
+sysroot = { wrap_name = "android_ndk", path = "toolchains/llvm/prebuilt/linux-x86_64/sysroot" }
+
+[platform.cpp]
+compiler_id = "clang"
+linker_id = "ld.lld"
+version = "21.0.0"
+toolchain = "android_ndk_toolchain_aarch64"
+sysroot = { wrap_name = "android_ndk", path = "toolchains/llvm/prebuilt/linux-x86_64/sysroot" }
+
+[[platform]]
+name = "linux_glibc_x86_64"
+
+[platform.machine_info]
+cpu_family = "x86_64"
+cpu = "x86_64"
+system = "linux"
+endian = "little"
+
+[platform.c]
+compiler_id = "clang"
+linker_id = "ld.lld"
+version = "21.0.0"
+toolchain = "android_ndk_toolchain_aarch64"
+sysroot = { wrap_name = "android_ndk", path = "toolchains/llvm/prebuilt/linux-x86_64/sysroot" }
+
+[platform.cpp]
+compiler_id = "clang"
+linker_id = "ld.lld"
+version = "21.0.0"
+toolchain = "android_ndk_toolchain_aarch64"
+sysroot = { wrap_name = "android_ndk", path = "toolchains/llvm/prebuilt/linux-x86_64/sysroot" }
+
+[[platform]]
+name = "linux_musl_x86_64"
+
+[platform.machine_info]
+cpu_family = "x86_64"
+cpu = "x86_64"
+system = "linux"
+endian = "little"
+
+[platform.c]
+compiler_id = "clang"
+linker_id = "ld.lld"
+version = "21.0.0"
+toolchain = "android_ndk_toolchain_aarch64"
+sysroot = { wrap_name = "android_ndk", path = "toolchains/llvm/prebuilt/linux-x86_64/sysroot" }
+
+[platform.cpp]
+compiler_id = "clang"
+linker_id = "ld.lld"
+version = "21.0.0"
+toolchain = "android_ndk_toolchain_aarch64"
+sysroot = { wrap_name = "android_ndk", path = "toolchains/llvm/prebuilt/linux-x86_64/sysroot" }
+
+[[platform]]
+name = "linux_musl_arm64"
+
+[platform.machine_info]
+cpu_family = "aarch64"
+cpu = "aarch64"
+system = "linux"
+endian = "little"
+
+[platform.c]
+compiler_id = "clang"
+linker_id = "ld.lld"
+version = "21.0.0"
+toolchain = "android_ndk_toolchain_aarch64"
+sysroot = { wrap_name = "android_ndk", path = "toolchains/llvm/prebuilt/linux-x86_64/sysroot" }
+
+[platform.cpp]
+compiler_id = "clang"
+linker_id = "ld.lld"
+version = "21.0.0"
+toolchain = "android_ndk_toolchain_aarch64"
+sysroot = { wrap_name = "android_ndk", path = "toolchains/llvm/prebuilt/linux-x86_64/sysroot" }

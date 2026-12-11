@@ -3,16 +3,20 @@
 # Copyright 2026 The Meson Development Team
 
 from __future__ import annotations
+import itertools
+from pathlib import Path
 import typing as T
 import textwrap
 
 from mesonbuild.convert.common_defs import SelectId, SelectKind
+from mesonbuild.convert.build_systems.common import ConvertStateTracker
 from mesonbuild.convert.build_systems.target import (
     ConvertAttr,
     ConvertTarget,
     ConvertTargetType,
     ConvertAttrNode,
     ConvertCustomTarget,
+    SelectNode,
     SoongTargetBlock,
 )
 from mesonbuild.convert.build_systems.emitter import (
@@ -206,6 +210,15 @@ def _emit_target_block(soong_target_block: SoongTargetBlock) -> str:
 
 
 class SoongEmitterBackend(ConvertEmitterBackend):
+    def __init__(self) -> None:
+        self.custom_values: T.Dict[SelectId, T.Tuple[str, ...]] = {}
+
+    def emit_begin(self, output_dir: Path, state_tracker: ConvertStateTracker) -> None:
+        self.custom_values = {
+            s.select_id: tuple(s.possible_values)
+            for s in state_tracker.project_config.get_all_custom_selects()
+        }
+
     def get_attr_map(self) -> T.Dict[ConvertAttr, str]:
         return SOONG_ATTR_MAP
 
@@ -279,6 +292,29 @@ class SoongEmitterBackend(ConvertEmitterBackend):
         content_str += _emit_target_block(target.soong_target_block)
         return content_str
 
+    def _expand_soong_select_tuples(
+        self, select_node: SelectNode
+    ) -> T.List[T.Tuple[T.List[str], T.List[str]]]:
+        sids = select_node.select_ids
+        fallback = ('default',) * len(sids)
+        arms = {tuple(k): v for k, v in select_node.select_tuples}
+        fallback_vals = arms.setdefault(fallback, [])
+        for key in list(arms):
+            if key == fallback:
+                continue
+            choices: T.List[T.Sequence[str]] = [
+                self.custom_values.get(sid, ('default',))
+                if sid.select_kind is SelectKind.CUSTOM and val == 'default'
+                else (val,)
+                for sid, val in zip(sids, key)
+            ]
+            for shadowed in itertools.product(*choices):
+                arms.setdefault(shadowed, fallback_vals)
+        return [
+            (list(k), v)
+            for k, v in sorted(arms.items(), key=lambda kv: (kv[0].count('default'), kv[0]))
+        ]
+
     def format_conditionals(self, indent: int, node: ConvertAttrNode) -> str:
         content_str = ''
         current_indent = ' ' * indent
@@ -299,7 +335,7 @@ class SoongEmitterBackend(ConvertEmitterBackend):
 
             value_indent = indent + COMMON_INDENT
             indent_str = ' ' * value_indent
-            for select_values, attribute_values in select_node.select_tuples:
+            for select_values, attribute_values in self._expand_soong_select_tuples(select_node):
                 formatted_values: T.List[str] = [
                     _format_select_value(select_value) for select_value in select_values
                 ]
