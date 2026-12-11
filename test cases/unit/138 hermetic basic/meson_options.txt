@@ -1,0 +1,3 @@
+option('platforms', type : 'string', value : 'android')
+option('perfetto', type : 'boolean', value : false)
+option('embedded', type : 'boolean', value : false)

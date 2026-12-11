@@ -3,13 +3,22 @@
 # Copyright 2026 The Meson Development Team
 
 from __future__ import annotations
+from contextvars import ContextVar
+import itertools
 import typing as T
 from dataclasses import dataclass
 from enum import Enum, IntEnum, IntFlag
 from collections import defaultdict
 
 from mesonbuild.hermetic.hermetic_platform import HermeticPlatformInstance
-from mesonbuild.convert.common_defs import FlagScope, SelectInstance, SelectId, SelectKind
+from mesonbuild.convert.common_defs import (
+    CustomSelect,
+    FlagScope,
+    SelectId,
+    SelectInstance,
+    SelectKind,
+    SelectPoint,
+)
 from mesonbuild.convert.instance.convert_instance_custom_target import ConvertInstanceCustomTarget
 from mesonbuild.convert.instance.convert_instance_build_target import RustABI
 
@@ -65,10 +74,157 @@ class ConvertAttr(Enum):
     BAZEL_HDRS = 203
 
 
+CURRENT_CONFIG: ContextVar[str] = ContextVar('convert_current_config', default='')
+
+
+@dataclass(frozen=True)
+class ConsolidationUniverse:
+    seen_by_config: T.Dict[str, T.Set[SelectPoint]]
+    custom_selects: T.Dict[SelectId, CustomSelect]
+
+
 @dataclass
 class SelectNode:
     select_ids: T.List[SelectId]
     select_tuples: T.List[T.Tuple[T.List[str], T.List[str]]]
+
+
+_AXIS_ORDER = {SelectKind.OS: 0, SelectKind.ARCH: 1}
+
+
+def _find_relevant_custom_axes(
+    by_cfg: T.Dict[str, T.Set[SelectPoint]],
+    seen_by_cfg: T.Dict[str, T.Set[SelectPoint]],
+    custom_ids: T.Sequence[SelectId],
+) -> T.Tuple[SelectId, ...]:
+    """
+    Finds custom axes (in custom_ids) that actually flip the value
+    Parameters:
+    - by_cfg: Map of config_name to SelectPoints where the value was present
+    - seen_by_cfg: Map of config_name to ALL SelectPoints evaluated in that config
+    - custom_ids: The set of all custom variable axes declared in the TOML
+    """
+    relevant: T.Set[SelectId] = set()
+    for cfg, present in by_cfg.items():
+        seen = seen_by_cfg.get(cfg, set()) | present
+        for c_id in custom_ids:
+            if c_id in relevant:
+                continue
+            groups: T.Dict[SelectPoint, T.Set[bool]] = defaultdict(set)
+            for pt in seen:
+                groups[frozenset(i for i in pt if i.select_id != c_id)].add(pt in present)
+            if any(len(vals) > 1 for vals in groups.values()):
+                relevant.add(c_id)
+    return tuple(sorted(relevant))
+
+
+def _build_truth_table(
+    all_seen: T.Set[SelectPoint],
+    all_present: T.Set[SelectPoint],
+    axes: T.Tuple[SelectId, ...],
+    n_base: int,
+    custom_selects: T.Dict[SelectId, CustomSelect],
+) -> T.Tuple[T.Set[T.Tuple[str, ...]], T.Set[T.Tuple[str, ...]]]:
+    """
+    Splits raw SelectPoints for one attribute value into two sets:
+    * t_set (true set) - points where the value is present
+    * f_set (false set) - points where the value is absent
+
+    Parameters
+    - all_seen: All SelectPoints evaluated across the whole run.
+    - all_present: All SelectPoints where this attribute value appeared.
+    - axes: Only the axes that matter for this value (irrelevant axes are already dropped).
+    - n_base: Number of leading platform axes (2 for (ARCH, OS), 0 for Soong filegroup).
+              pt[:n_base] is the platform (arch, os), and axes[n_base:] are the relevant
+              custom axes.
+    - custom_selects: CustomSelects from the TOML (used for default_value and possible_values).
+    """
+    def proj(pt: SelectPoint) -> T.Tuple[str, ...]:
+        m = {i.select_id: i.value for i in pt}
+        return tuple(
+            m.get(ax, custom_selects[ax].default_value if ax in custom_selects else 'default')
+            for ax in axes
+        )
+
+    t_set = {proj(pt) for pt in all_present}
+    u_set = {proj(pt) for pt in all_seen} | t_set
+
+    # The loop is to expand platforms that never varied a custom variable
+    # Example:
+    # Source file 'platform_android.c' (from '138 hermetic basic'):
+    # * android_cfg: ran with `platforms: {"default", "none"}`:
+    #   file is present on "default", absent on "none".
+    # * linux_cfg: only ever ran with platforms = "default": file is [always] present.
+    #
+    # Without the loop:
+    # t_set = { ("arm64", "android", "default"),
+    #           ("x86_64", "android", "default"),
+    #           ("x86_64", "linux_glibc", "default") }
+    # f_set = { ("arm64", "android", "none"),
+    #           ("x86_64", "android", "none") }
+    #
+    # With the expansion loop:
+    # Because Linux only ever saw platforms == {"default"}, the loop copies Linux's result
+    # across all values of platforms:
+    # t_set = { ("arm64", "android", "default"),
+    #           ("x86_64", "android", "default"),
+    #           ("x86_64", "linux_glibc", "default"),
+    #           ("x86_64", "linux_glibc", "none") }
+    # f_set = { ("arm64", "android", "none"),
+    #           ("x86_64", "android", "none") }
+    for idx in range(n_base, len(axes)):
+        cs = custom_selects[axes[idx]]
+        by_plat: T.Dict[T.Tuple[str, ...], T.Set[str]] = defaultdict(set)
+        for pt in u_set:
+            by_plat[pt[:n_base]].add(pt[idx])
+        for pt in list(u_set):
+            if by_plat[pt[:n_base]] == {cs.default_value}:
+                for val in cs.possible_values:
+                    exp = pt[:idx] + (val,) + pt[idx + 1:]
+                    u_set.add(exp)
+                    if pt in t_set:
+                        t_set.add(exp)
+    return t_set, u_set - t_set
+
+
+def _find_best_select(
+    t_set: T.Set[T.Tuple[str, ...]],
+    f_set: T.Set[T.Tuple[str, ...]],
+    axes: T.Tuple[SelectId, ...],
+) -> T.Tuple[bool, T.Tuple[SelectId, ...], T.Tuple[T.Tuple[str, ...], ...]]:
+    """
+    Searches for the simplest single `select()` that cleanly separates t_set (present) from
+    f_set (absent).
+    Parameters:
+      - t_set, f_set: value tuples from _build_truth_table
+      - axes: their column headers, e.g. (ARCH, OS, platforms)
+
+    Returns:
+     - is_neg:  false - positive select (arms get [val], default gets []);
+                true - negative select (arms get [], default gets [val]).
+     - sub_axes: the subset of axes needed in select().
+     - arms: sorted non-default branch keys to emit.
+    """
+    best: T.Optional[T.Tuple[bool, T.Tuple[SelectId, ...], T.Tuple[T.Tuple[str, ...], ...]]] = None
+    best_cost: T.Optional[T.Tuple[int, int, int, T.Tuple[int, ...]]] = None
+    n = len(axes)
+    for r in range(1, n + 1):
+        for idxs in itertools.combinations(range(n), r):
+            t_proj = {tuple(pt[i] for i in idxs) for pt in t_set}
+            f_proj = {tuple(pt[i] for i in idxs) for pt in f_set}
+            if not t_proj.isdisjoint(f_proj):
+                continue
+            sub_axes = tuple(axes[i] for i in idxs)
+            axis_order = tuple(_AXIS_ORDER.get(a.select_kind, 2) for a in sub_axes)
+            for is_neg, proj in ((False, t_proj), (True, f_proj)):
+                if ('default',) * r in proj:
+                    continue
+                cost = (len(proj), int(is_neg), r, axis_order)
+                if best_cost is None or cost < best_cost:
+                    best_cost = cost
+                    best = (is_neg, sub_axes, tuple(sorted(proj)))
+    assert best is not None
+    return best
 
 
 class ConvertAttrNode:
@@ -101,10 +257,9 @@ class ConvertAttrNode:
             self.common_values: T.Union[T.List[str], T.Set[str]] = []
         else:
             self.common_values = set()
-        self.grouped_select_instances: T.Dict[str, T.List[T.Set[SelectInstance]]] = defaultdict(
-            list
+        self.value_points_by_config: T.Dict[str, T.Dict[str, T.Set[SelectPoint]]] = defaultdict(
+            lambda: defaultdict(set)
         )
-        self.all_select_instances: T.Dict[str, T.Set[SelectInstance]] = defaultdict(set)
         self.select_nodes: T.List[SelectNode] = []
 
     def add_common_values(self, values: T.List[str]) -> None:
@@ -116,115 +271,134 @@ class ConvertAttrNode:
 
     def add_conditional_values(self, label: T.Set[SelectInstance],
                                values: T.List[str]) -> None:  # fmt: skip
+        cfg = CURRENT_CONFIG.get()
+        point = frozenset(label)
         for value in values:
-            self.grouped_select_instances[value].append(label)
-            for select_instance in label:
-                self.all_select_instances[value].add(select_instance)
+            self.value_points_by_config[value][cfg].add(point)
 
-    def consolidate_conditionals(self, select_instance_groups: T.List[T.Set[SelectInstance]],
-                                 all_custom_defaults: T.Set[SelectInstance]) -> None:  # fmt: skip
+    def consolidate_conditionals(self, universe: ConsolidationUniverse) -> None:
         """
-        Simplifies and organizes conditional attribute values after all project
-        configurations have been processed.
-
-        This method iterates through each attribute value and its associated
-        conditional labels (`SelectInstance` objects). It intelligently determines
-        if a value is truly conditional or if it's common to all configurations by
-        checking against groups of conditions (e.g., al possible OSes,
-        all architectures).
-
-        For example, if a source file 'linux.c' is present in configurations for
-        `{os:linux, arch:x86_64}` and `{os:linux, arch:aarch64}`, and the project
-        is only configured for these two architectures, this method will deduce
-        that 'linux.c' is only conditional on the OS. The redundant architecture
-        conditions are removed.
-
-        The final simplified condition is then stored in a `SelectNode`. If a value
-        is found to be present in all possible configurations (i.e., it has no
-        remaining unique conditions), it's moved from being conditional to the
-        `common_values` set. This process ensures that the final build file output is
-        as clean and minimal as possible.
+        Runs on each attribute (e.g. `srcs`, `cflags`, etc) and simplifies raw data into the
+        minimal build file representation:
+        - If value is present across ALL configurations (e.g. every evaluated arch/os/custom_var
+          combination) then mark it as common_value.
+        - Otherwise - group values into SelectNode for Soong/Bazel (`select(...)` blocks).
         """
-        for value, labels_list in self.grouped_select_instances.items():
-            common_custom_instances: T.Optional[T.Set[SelectInstance]] = None
-            for label in labels_list:
-                custom_instances = {
-                    inst for inst in label if inst.select_id.select_kind is SelectKind.CUSTOM
-                }
-                if common_custom_instances is None:
-                    common_custom_instances = set(custom_instances)
-                else:
-                    common_custom_instances &= custom_instances
+        self.select_nodes = []
+        if not self.value_points_by_config:
+            return
 
-            processed_labels: T.List[T.Set[SelectInstance]] = []
-            for label in labels_list:
-                current_label = label.copy()
-                # Remove any full group matches from the label
-                for group in select_instance_groups:
-                    if group.issubset(self.all_select_instances[value]):
-                        current_label -= group
+        # Set of all dimensions that appeared on any label added to this attribute node.
+        # Example #1:
+        #   cc_library srcs: {ARCH, OS, test_proj:perfetto, test_proj:platforms}
+        # Example #2:
+        #   filegroup srcs: {test_proj:perfetto, test_proj:platforms} (notice no OS/Arch)
+        node_axes = {
+            inst.select_id
+            for by_cfg in self.value_points_by_config.values()
+            for pts in by_cfg.values()
+            for pt in pts
+            for inst in pt
+        }
 
-                # Remove common custom instances
-                if common_custom_instances is not None:
-                    for instance in common_custom_instances:
-                        if instance in all_custom_defaults:
-                            current_label -= {instance}
+        # Non-custom platform axes (Arch, OS) from node_axes
+        # cc_library: (ARCH, OS)
+        # filegroup: ()
+        base_axes = tuple(
+            sorted(ax for ax in node_axes if ax.select_kind in {SelectKind.ARCH, SelectKind.OS})
+        )
 
-                if current_label:
-                    processed_labels.append(current_label)
+        # Set of SelectKinds this attribute can actually select on (base_axes + CUSTOM)
+        # cc_library: {ARCH, OS, CUSTOM}
+        # filegroup: {CUSTOM}
+        allowed_kinds = {ax.select_kind for ax in base_axes} | {SelectKind.CUSTOM}
 
-            if not processed_labels:
+        # Map of config_name to every SelectPoint (frozen set of arch/os/custom1/custom2/...)
+        # evaluated during the whole run, stripped down to 'allowed_kinds'
+        # cc_library:
+        #  'android_cfg': { {arm64, android, custom1=default, custom2=valueX},
+        #                   {arm64, android, custom1=valY, custom2=valueX}, ... },
+        #  'linux_cfg': {...}
+        # filegroup:
+        #  strips ARCH/OS out of the recorded points so they match the CUSTOM-only points
+        #  stored in the filegroup's value_points_by_config
+        seen_by_cfg = {
+            cfg: {
+                frozenset(i for i in pt if i.select_id.select_kind in allowed_kinds) for pt in pts
+            }
+            for cfg, pts in universe.seen_by_config.items()
+        }
+
+        # Flat union of all points across all configs in seen_by_cfg
+        # The full set of evaluated points used by _build_truth_table() to compute where a value
+        # was absent
+        all_seen = {pt for pts in seen_by_cfg.values() for pt in pts}
+
+        # All custom variable SelectIds declared in the TOML ([[custom_variable]])
+        # e.g. (test_proj:perfetto, test_proj:platforms)
+        custom_ids = tuple(sorted(universe.custom_selects))
+
+        # Positive select() blocks (match: [vals], default: [])
+        # if 'a.c' is on ("android",) and 'b.c' is on ("linux_glibc",), both have sids = (OS,)
+        # pos_nodes[(OS,)] = { ("android",): ["a.c"], ("linux_glibc",): ["b.c"] }
+        # Emits: select(os(), { "android": ["a.c"], "linux_glibc": ["b.c"], default: [] })
+        pos_nodes: T.Dict[T.Tuple[SelectId, ...], T.Dict[T.Tuple[str, ...], T.List[str]]] = (
+            defaultdict(lambda: defaultdict(list))
+        )
+
+        # Negative select() blocks
+        # if platform_android.c and foo.c are both excluded only on ("android", "none"):
+        # neg_nodes[((OS, platforms), (("android", "none"),))] = ["platform_android.c", "foo.c"]
+        # Emits: select((os(), platforms), {
+        #            ("android", "none"): [],
+        #            (default, default): ["foo.c", "platform_android.c"],
+        #        })
+        neg_nodes: T.Dict[
+            T.Tuple[T.Tuple[SelectId, ...], T.Tuple[T.Tuple[str, ...], ...]], T.List[str]
+        ] = defaultdict(list)
+
+        for value, by_cfg in self.value_points_by_config.items():
+            if value in self.common_values:
+                continue
+            axes = base_axes + _find_relevant_custom_axes(by_cfg, seen_by_cfg, custom_ids)
+            all_present = {pt for pts in by_cfg.values() for pt in pts}
+            t_set, f_set = _build_truth_table(
+                all_seen, all_present, axes, len(base_axes), universe.custom_selects
+            )
+            if not f_set:
                 if isinstance(self.common_values, list):
                     if value not in self.common_values:
                         self.common_values.append(value)
                 else:
                     self.common_values.add(value)
+                continue
+
+            is_neg, sids, arms = _find_best_select(t_set, f_set, axes)
+            if is_neg:
+                neg_nodes[(sids, arms)].append(value)
             else:
-                self.grouped_select_instances[value] = processed_labels
-                for new_label in processed_labels:
-                    select_ids: T.List[SelectId] = [
-                        select_instance.select_id for select_instance in new_label
-                    ]
+                for vals in arms:
+                    pos_nodes[sids][vals].append(value)
 
-                    select_ids.sort()
-                    current_select_values = [
-                        select_instance.value
-                        for select_id in select_ids
-                        for select_instance in new_label
-                        if select_id == select_instance.select_id
-                    ]
+        for sids in sorted(pos_nodes):
+            tuples_map = pos_nodes[sids]
+            select_tuples = [
+                (list(vals), sorted(attr_vals))
+                for vals, attr_vals in sorted(
+                    tuples_map.items(), key=lambda kv: (kv[0].count('default'), kv[0])
+                )
+            ]
+            select_tuples.append((['default'] * len(sids), []))
+            self.select_nodes.append(SelectNode(list(sids), select_tuples))
 
-                    found = False
-                    for select_node in self.select_nodes:
-                        if select_ids == select_node.select_ids:
-                            for existing_values, attribute_values in select_node.select_tuples:
-                                if existing_values == current_select_values:
-                                    if value not in attribute_values:
-                                        attribute_values.append(value)
-                                    found = True
-                                    break
-                            if not found:
-                                select_node.select_tuples.append((current_select_values, [value]))
-                                found = True
-                            break
-
-                    if not found:
-                        self.select_nodes.append(
-                            SelectNode(select_ids, [(current_select_values, [value])])
-                        )
+        for sids, excluded in sorted(neg_nodes):
+            select_tuples = [
+                (list(ex), []) for ex in sorted(excluded, key=lambda x: (x.count('default'), x))
+            ]
+            select_tuples.append((['default'] * len(sids), sorted(neg_nodes[(sids, excluded)])))
+            self.select_nodes.append(SelectNode(list(sids), select_tuples))
 
     def get_select_nodes(self) -> T.List[SelectNode]:
-        if not self.common_values and not self.select_nodes:
-            return []
-
-        for select_node in self.select_nodes:
-            default_strings: T.List[str] = ['default' for _ in select_node.select_ids]
-
-            select_node.select_tuples.append((default_strings, []))
-
-            for values, attribute_values in select_node.select_tuples:
-                attribute_values.sort()
-
         return self.select_nodes
 
     def empty(self) -> bool:
@@ -298,15 +472,15 @@ class ConvertTarget:
             return True
 
         # Check if the exact current label was used to add values
-        for labels_list in attr_node.grouped_select_instances.values():
-            if label in labels_list:
+        point = frozenset(label)
+        for by_cfg in attr_node.value_points_by_config.values():
+            if any(point in pts for pts in by_cfg.values()):
                 return True
         return False
 
-    def finish(self, all_select_instance_groups: T.List[T.Set[SelectInstance]],
-               all_custom_defaults: T.Set[SelectInstance]) -> None:  # fmt: skip
+    def finish(self, universe: ConsolidationUniverse) -> None:
         for node in self.attribute_nodes.values():
-            node.consolidate_conditionals(all_select_instance_groups, all_custom_defaults)
+            node.consolidate_conditionals(universe)
 
     def __lt__(self, other: ConvertTarget) -> bool:
         if self.target_type is not other.target_type:

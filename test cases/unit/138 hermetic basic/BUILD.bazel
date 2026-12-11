@@ -6,7 +6,7 @@
 #
 # Do not hand-edit.
 
-load("//bazel:meson_rules.bzl", "meson_cc_library")
+load("//bazel:meson_rules.bzl", "meson_cc_flags", "meson_cc_library")
 load("@rules_license//rules:license.bzl", "license")
 
 license(
@@ -21,6 +21,31 @@ package(
     default_visibility = ["//visibility:public"],
 )
 
+meson_cc_flags(
+    name = "simplelib_c_args",
+    flags = select({
+        "aarch64:android": [
+            "-DEMBEDDED_ONLY",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "aarch64:android": [],
+        "//conditions:default": [
+            "-DNO_ARM64_ANDROID",
+        ],
+    }),
+)
+
+meson_cc_library(
+    name = "android_gralloc",
+    srcs = select({
+        "android:default": [
+            "gralloc.c",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
 meson_cc_library(
     name = "commonlib",
     srcs = [
@@ -32,12 +57,38 @@ meson_cc_library(
 )
 
 meson_cc_library(
+    name = "embedded_only",
+    srcs = select({
+        "aarch64:android": [
+            "embedded.c",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+meson_cc_library(
     name = "simplelib",
     srcs = [
         "main.c",
-    ],
+    ] + select({
+        "android:true": [
+            "perfetto.c",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "android:default": [
+            "android_only.c",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "android:none": [],
+        "//conditions:default": [
+            "platform_android.c",
+        ],
+    }),
     deps = [
         "//:commonlib",
+        "//:simplelib_c_args",
         "//include:inc",
     ],
 )

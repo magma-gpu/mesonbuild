@@ -31,10 +31,41 @@ inc = include_directories('include')
 
 commonlib = static_library('commonlib', 'common.c', include_directories: inc)
 
-shared_library('simplelib', 'main.c',
+simplelib_srcs = ['main.c']
+simplelib_c_args = []
+
+if get_option('platforms') == 'android'
+  simplelib_srcs += ['platform_android.c']
+  if host_machine.system() == 'android'
+    simplelib_srcs += ['android_only.c']
+  endif
+endif
+
+if get_option('perfetto')
+  simplelib_srcs += ['perfetto.c']
+endif
+
+if not (host_machine.system() == 'android' and host_machine.cpu_family() == 'aarch64')
+  simplelib_c_args += ['-DNO_ARM64_ANDROID']
+endif
+
+if get_option('embedded')
+  simplelib_c_args += ['-DEMBEDDED_ONLY']
+endif
+
+shared_library('simplelib', simplelib_srcs,
+  c_args: simplelib_c_args,
   include_directories: inc,
   link_with: commonlib
 )
+
+if host_machine.system() == 'android' and get_option('platforms') == 'android'
+  static_library('android_gralloc', 'gralloc.c')
+endif
+
+if get_option('embedded')
+  static_library('embedded_only', 'embedded.c')
+endif
 
 subdir('subdir2')
 subdir('subdir1')

@@ -79,6 +79,11 @@ class SelectInstance:
     def __repr__(self) -> str:
         return f'{self.select_id.namespace}:{self.select_id.variable}={self.value}'
 
+# Frozen set of Platform+CustomArgs (arch/os/custom1/custom2/...)
+# which is used to form optimal select() branches
+# e.g. {arm64, android, perfetto=default, platforms=none}
+SelectPoint = T.FrozenSet[SelectInstance]
+
 
 @dataclass(frozen=True, eq=True)
 class CustomSelect:
@@ -89,20 +94,11 @@ class CustomSelect:
     def __hash__(self) -> int:
         return hash(self.select_id)
 
-    def get_select_instances(self) -> T.Set[SelectInstance]:
-        instances = set()
-        for value in self.possible_values:
-            instances.add(SelectInstance(self.select_id, value))
-        return instances
-
-    def get_default_instance(self) -> SelectInstance:
-        return SelectInstance(self.select_id, self.default_value)
-
 
 @dataclass
 class MesonOptionInstance:
     meson_option: str
-    meson_value: T.Union[str, bool]
+    meson_value: T.Optional[T.Union[str, bool]]
     select_instance: SelectInstance
 
 

@@ -5,9 +5,10 @@
 from __future__ import annotations
 import typing as T
 from bisect import insort
+from collections import defaultdict
 
 from mesonbuild.mesonlib import MachineChoice, MesonException
-from mesonbuild.convert.common_defs import SelectInstance
+from mesonbuild.convert.common_defs import SelectInstance, SelectPoint
 from mesonbuild.convert.convert_project_config import ConvertProjectConfig
 from mesonbuild.convert.instance.convert_instance_custom_target import ConvertInstanceCustomTarget
 from mesonbuild.convert.instance.convert_instance_rust_bindgen import ConvertInstanceRustBindgen
@@ -28,6 +29,8 @@ from mesonbuild.convert.instance.convert_instance_build_target import (
 )
 
 from mesonbuild.convert.build_systems.target import (
+    CURRENT_CONFIG,
+    ConsolidationUniverse,
     ConvertExecutable,
     ConvertTargetType,
     ConvertTarget,
@@ -191,17 +194,22 @@ class ConvertStateTracker:
         self.current_platform: T.Optional[HermeticPlatformInstance] = None
         self.current_custom_select_instances: T.Optional[T.Set[SelectInstance]] = None
         self.all_platforms: T.Set[HermeticPlatformInstance] = set()
+        self.seen_by_config: T.Dict[str, T.Set[SelectPoint]] = defaultdict(set)
         self.output_dir: str = ''
         self.project_dir: str = ''
         self.backend = backend
         self.targets = ConvertTree()
 
     def set_current_config(self, platform_info: HermeticPlatformInstance,
-                           custom_select_instances: T.Set[SelectInstance]) -> None:  # fmt: skip
+                           custom_select_instances: T.Set[SelectInstance],
+                           config_name: str = '') -> None:  # fmt: skip
         self.current_platform = platform_info
         self.current_custom_select_instances = custom_select_instances
+        CURRENT_CONFIG.set(config_name)
 
         self.all_platforms.add(platform_info)
+        point = frozenset(self.backend.get_label(platform_info, custom_select_instances))
+        self.seen_by_config[config_name].add(point)
 
     def get_current_config(self) -> T.Tuple[HermeticPlatformInstance, T.Set[SelectInstance]]:
         if self.current_platform is None or self.current_custom_select_instances is None:
@@ -290,24 +298,13 @@ class ConvertStateTracker:
 
     def finish(self) -> None:
         self.backend.finish(self)
+        CURRENT_CONFIG.set('')
 
-        all_os_selects: T.Set[SelectInstance] = set()
-        all_arch_selects: T.Set[SelectInstance] = set()
-        all_select_instances: T.List[T.Set[SelectInstance]] = []
-        all_custom_defaults: T.Set[SelectInstance] = set()
+        universe = ConsolidationUniverse(
+            seen_by_config=dict(self.seen_by_config),
+            custom_selects={s.select_id: s for s in self.project_config.get_all_custom_selects()},
+        )
 
-        all_custom_selects = self.project_config.get_all_custom_selects()
-
-        for custom_select in all_custom_selects:
-            all_select_instances.append(custom_select.get_select_instances())
-            all_custom_defaults.add(custom_select.get_default_instance())
-
-        for platform in self.all_platforms:
-            all_os_selects.add(self.backend.get_os_info(platform, MachineChoice.HOST))
-            all_arch_selects.add(self.backend.get_arch_info(platform, MachineChoice.HOST))
-
-        all_select_instances.append(all_os_selects)
-        all_select_instances.append(all_arch_selects)
-
-        for target in self.targets.values():
-            target.finish(all_select_instances, all_custom_defaults)
+        for tree_node in self.targets.walk():
+            for target in tree_node.targets:
+                target.finish(universe)

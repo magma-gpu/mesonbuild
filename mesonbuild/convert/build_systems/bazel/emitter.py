@@ -203,16 +203,22 @@ class BazelEmitterBackend(ConvertEmitterBackend):
         if not select_nodes:
             return content_str
 
-        select_node = select_nodes[0]
-        content_str += 'select({\n'
+        for i, select_node in enumerate(select_nodes):
+            if i > 0:
+                content_str += ' + '
+            content_str += 'select({\n'
 
-        value_indent = indent + COMMON_INDENT
-        indent_str = ' ' * value_indent
-        for select_values, attribute_values in select_node.select_tuples:
-            key = ':'.join(select_values)
-            if key == 'default':
-                key = '//conditions:default'
-            content_str += f'{indent_str}"{key}": {generic_emit_attribute_values(value_indent, attribute_values, self.get_list_brackets())},\n'
+            value_indent = indent + COMMON_INDENT
+            indent_str = ' ' * value_indent
+            for select_values, attribute_values in select_node.select_tuples:
+                if all(v == 'default' for v in select_values):
+                    key = '//conditions:default'
+                else:
+                    key = ':'.join(select_values)
+                formatted_vals = generic_emit_attribute_values(
+                    value_indent, attribute_values, self.get_list_brackets()
+                )
+                content_str += f'{indent_str}"{key}": {formatted_vals},\n'
 
-        content_str += ' ' * indent + '})'
+            content_str += ' ' * indent + '})'
         return content_str

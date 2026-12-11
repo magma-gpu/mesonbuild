@@ -9,11 +9,51 @@ license_name = "test_license"
 licenses = ["Apache-2.0"]
 license_texts = ["LICENSE"]
 
+[[custom_variable]]
+namespace = "test_proj"
+name = "platforms"
+possible_values = ["none"]
+
+[[custom_variable]]
+namespace = "test_proj"
+name = "perfetto"
+possible_values = ["true"]
+
 [[config]]
-config_name = 'test_config'
+config_name = 'android_cfg'
+
+[config.platforms]
+host_platforms = ["android_arm64", "android_x86_64"]
+build_platforms = ["linux_glibc_x86_64"]
+
+[config.static_options]
+platforms = "android"
+
+[config.variable_options]
+platforms = [
+    { value = "", select = "test_proj:platforms=none" },
+]
+perfetto = [
+    { value = true, select = "test_proj:perfetto=true" },
+]
+
+[[config]]
+config_name = 'embedded_cfg'
 
 [config.platforms]
 host_platforms = ["android_arm64"]
-build_platforms = ["android_arm64"]
+build_platforms = ["linux_glibc_x86_64"]
 
 [config.static_options]
+platforms = "android"
+embedded = true
+
+[[config]]
+config_name = 'linux_cfg'
+
+[config.platforms]
+host_platforms = ["linux_glibc_x86_64", "linux_musl_x86_64", "linux_musl_arm64"]
+build_platforms = ["linux_glibc_x86_64"]
+
+[config.static_options]
+platforms = "android"

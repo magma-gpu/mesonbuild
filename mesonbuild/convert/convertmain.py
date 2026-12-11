@@ -210,7 +210,9 @@ def convert_build_system(config_toml: ProjectConfigToml, platform_toml: Platform
             )
             env.machines.host = platform_info.machine_info[MachineChoice.HOST]
             env.machines.build = platform_info.machine_info[MachineChoice.BUILD]
-            state_tracker.set_current_config(platform_info, custom_select_instances)
+            state_tracker.set_current_config(
+                platform_info, custom_select_instances, project_instance.name
+            )
             generate(
                 project_instance,
                 sanitized_options,
